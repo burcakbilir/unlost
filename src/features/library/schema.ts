@@ -36,10 +36,6 @@ export const answerSchema = searchSchema.extend({
   itemIds: z.array(z.string().min(1).max(40)).min(1).max(8),
 });
 
-export function firstIssueMessage(error: z.ZodError): string {
-  return error.issues[0]?.message ?? "Invalid request";
-}
-
 export const itemSelect = {
   id: true,
   type: true,

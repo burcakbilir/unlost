@@ -5,7 +5,8 @@ import { GeminiKeyError, GeminiQuotaError, answerFromSources } from "@/lib/gemin
 import { getUserGeminiKey } from "@/lib/gemini-key";
 import { BODY_LIMITS, BodyTooLargeError, bodyTooLarge, jsonError, readJsonBody, tooManyRequests, unauthorized } from "@/lib/http";
 import { RATE_LIMITS, consumeRateLimit } from "@/lib/rate-limit";
-import { answerSchema, firstIssueMessage } from "@/features/library/schema";
+import { answerSchema } from "@/features/library/schema";
+import { firstIssueMessage } from "@/lib/zod";
 
 // The one generation request in search, sent only when the user asks for it.
 export async function POST(request: Request) {

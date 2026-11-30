@@ -12,7 +12,8 @@ import {
 } from "@/lib/library-search";
 import { BODY_LIMITS, BodyTooLargeError, bodyTooLarge, jsonError, readJsonBody, tooManyRequests, unauthorized } from "@/lib/http";
 import { RATE_LIMITS, consumeRateLimit } from "@/lib/rate-limit";
-import { firstIssueMessage, searchSchema } from "@/features/library/schema";
+import { searchSchema } from "@/features/library/schema";
+import { firstIssueMessage } from "@/lib/zod";
 
 type SearchMode = "semantic" | "keyword";
 

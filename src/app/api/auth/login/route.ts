@@ -5,7 +5,7 @@ import { setSessionCookie } from "@/lib/auth-cookies";
 import { BODY_LIMITS, BodyTooLargeError, bodyTooLarge, jsonError, readJsonBody, tooManyRequests } from "@/lib/http";
 import { RATE_LIMITS, clientIp, consumeRateLimits } from "@/lib/rate-limit";
 import { loginSchema } from "@/features/auth/schema";
-import { firstIssueMessage } from "@/features/library/schema";
+import { firstIssueMessage } from "@/lib/zod";
 
 export async function POST(request: Request) {
   let body: unknown;

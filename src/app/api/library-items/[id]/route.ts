@@ -5,7 +5,8 @@ import { scheduleEnrichment } from "@/lib/library-enrichment";
 import { validateImageUpload, type ImageUpload } from "@/lib/image-upload";
 import { BODY_LIMITS, BodyTooLargeError, bodyTooLarge, jsonError, readJsonBody, tooManyRequests, unauthorized } from "@/lib/http";
 import { RATE_LIMITS, consumeRateLimit } from "@/lib/rate-limit";
-import { firstIssueMessage, itemSelect, updateItemSchema } from "@/features/library/schema";
+import { itemSelect, updateItemSchema } from "@/features/library/schema";
+import { firstIssueMessage } from "@/lib/zod";
 
 type RouteContext = { params: Promise<{ id: string }> };
 

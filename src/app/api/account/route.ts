@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
-import { z } from "@/lib/zod";
+import { firstIssueMessage, z } from "@/lib/zod";
 import { prisma } from "@/lib/prisma";
 import { getRequestUser } from "@/lib/auth";
 import { clearSessionCookie } from "@/lib/auth-cookies";
 import { verifyPassword } from "@/lib/password";
 import { BODY_LIMITS, BodyTooLargeError, bodyTooLarge, jsonError, readJsonBody, tooManyRequests, unauthorized } from "@/lib/http";
 import { RATE_LIMITS, consumeRateLimit } from "@/lib/rate-limit";
-import { firstIssueMessage } from "@/features/library/schema";
 
 const deleteAccountSchema = z.object({
   password: z.string({ error: "Password is required" }).min(1, "Password is required").max(200),

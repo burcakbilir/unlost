@@ -6,7 +6,7 @@ import { setSessionCookie } from "@/lib/auth-cookies";
 import { BODY_LIMITS, BodyTooLargeError, bodyTooLarge, jsonError, readJsonBody, tooManyRequests } from "@/lib/http";
 import { RATE_LIMITS, clientIp, consumeRateLimit } from "@/lib/rate-limit";
 import { registerSchema } from "@/features/auth/schema";
-import { firstIssueMessage } from "@/features/library/schema";
+import { firstIssueMessage } from "@/lib/zod";
 
 class InviteUnavailableError extends Error {}
 
