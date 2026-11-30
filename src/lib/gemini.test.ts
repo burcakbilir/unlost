@@ -62,11 +62,28 @@ describe("answer generation settings", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await answerFromSources("key", "yazılım", [{ title: "pgvector", description: "d", source: "" }]);
+    await answerFromSources("key", "yazılım", [{ title: "pgvector", description: "d", source: "", tags: [] }]);
 
     const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string);
     expect(body.generationConfig.temperature).toBe(0.2);
     expect(body.contents[0].parts[0].text).toContain("search words");
+  });
+
+  // Search often matches an item through its Tags ("frontend" for "arayüz
+  // geliştirme"); without them the model saw only the title and description
+  // and said nothing was related.
+  it("shows the model each item's tags", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "[1]" }] } }] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await answerFromSources("key", "arayüz geliştirme", [
+      { title: "React useEffect", description: "When effects run.", source: "", tags: ["react", "frontend"] },
+    ]);
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string);
+    expect(body.contents[0].parts[0].text).toContain("[1] React useEffect\nWhen effects run.\nTags: react, frontend");
   });
 });
 

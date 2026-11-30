@@ -49,7 +49,7 @@ export async function POST(request: Request) {
   // which ones, never what they contain, so it can't feed the model other text.
   const items = await prisma.libraryItem.findMany({
     where: { ownerId: user.id, id: { in: itemIds } },
-    select: { id: true, title: true, description: true, imageCaption: true, source: true },
+    select: { id: true, title: true, description: true, imageCaption: true, source: true, tags: true },
   });
   const byId = new Map(items.map((item) => [item.id, item]));
   // Keep the client's order: the answer cites items as [1], [2]… in that order.
@@ -60,6 +60,7 @@ export async function POST(request: Request) {
           title: item.title,
           description: [item.description, item.imageCaption].filter(Boolean).join("\n"),
           source: item.source,
+          tags: item.tags,
         }]
       : [];
   });
