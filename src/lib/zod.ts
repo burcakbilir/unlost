@@ -8,3 +8,8 @@ import { z } from "zod";
 z.config({ jitless: true });
 
 export { z };
+
+// Every API route answers a failed validation with one readable message.
+export function firstIssueMessage(error: z.ZodError): string {
+  return error.issues[0]?.message ?? "Invalid request";
+}

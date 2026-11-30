@@ -6,8 +6,8 @@ import { GeminiQuotaError, validateGeminiApiKey } from "@/lib/gemini";
 import { maskApiKey } from "@/lib/gemini-key";
 import { BODY_LIMITS, BodyTooLargeError, bodyTooLarge, jsonError, readJsonBody, tooManyRequests, unauthorized } from "@/lib/http";
 import { RATE_LIMITS, consumeRateLimit } from "@/lib/rate-limit";
-import { firstIssueMessage } from "@/features/library/schema";
 import { apiKeySchema } from "@/features/settings/schema";
+import { firstIssueMessage } from "@/lib/zod";
 
 export async function PUT(request: Request) {
   const user = await getRequestUser();

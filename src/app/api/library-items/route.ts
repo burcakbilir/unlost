@@ -5,7 +5,8 @@ import { scheduleEnrichment } from "@/lib/library-enrichment";
 import { validateImageUpload, type ImageUpload } from "@/lib/image-upload";
 import { BODY_LIMITS, BodyTooLargeError, bodyTooLarge, jsonError, readJsonBody, tooManyRequests, unauthorized } from "@/lib/http";
 import { RATE_LIMITS, consumeRateLimit } from "@/lib/rate-limit";
-import { createItemSchema, firstIssueMessage, itemSelect } from "@/features/library/schema";
+import { createItemSchema, itemSelect } from "@/features/library/schema";
+import { firstIssueMessage } from "@/lib/zod";
 
 export async function GET() {
   const user = await getRequestUser();
