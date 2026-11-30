@@ -1,6 +1,6 @@
 # Retry Gemini calls briefly when the model is overloaded
 
-Status: ready-for-agent
+Status: ready-for-human
 
 ## Problem
 
@@ -96,3 +96,8 @@ quota for nothing. Don't retry 4xx key errors.
   failures keep the existing "Smart search isn't available right now" notice.
 
 ## Comments
+
+- 2026-11-30: Implemented test-first on `feat/gemini-retry`. Budgets live in
+  `RETRY_BUDGETS` in `src/lib/gemini.ts`; all acceptance tests are in `gemini.test.ts` and
+  `npm run check` passes. Not checked in the browser: a real 503 can't be produced on demand.
+  Left for a human: review and merge.
