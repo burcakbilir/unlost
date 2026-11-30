@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GeminiKeyError,
   GeminiQuotaError,
+  GeminiUnavailableError,
   analyzeItem,
   answerFromSources,
   embedText,
@@ -10,6 +11,9 @@ import {
   stripMarkdown,
   validateGeminiApiKey,
 } from "@/lib/gemini";
+
+// Tests that aren't about retrying make one request and give up.
+const noRetry = { waitsMs: [], deadlineMs: 60_000 };
 
 describe("stripMarkdown", () => {
   it("turns the model's markdown list into plain lines (real output)", () => {
@@ -46,8 +50,8 @@ describe("embedding requests", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await embedText("key", "body", "RETRIEVAL_DOCUMENT", { title: "Kart ödemesi" });
-    await embedText("key", "yazılım", "RETRIEVAL_QUERY", { title: "ignored" });
+    await embedText("key", "body", "RETRIEVAL_DOCUMENT", { title: "Kart ödemesi", budget: noRetry });
+    await embedText("key", "yazılım", "RETRIEVAL_QUERY", { title: "ignored", budget: noRetry });
 
     const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse((init as RequestInit).body as string));
     expect(bodies[0].title).toBe("Kart ödemesi");
@@ -62,7 +66,9 @@ describe("answer generation settings", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await answerFromSources("key", "yazılım", [{ title: "pgvector", description: "d", source: "" }]);
+    await answerFromSources("key", "yazılım", [{ title: "pgvector", description: "d", source: "" }], {
+      budget: noRetry,
+    });
 
     const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string);
     expect(body.generationConfig.temperature).toBe(0.2);
@@ -97,7 +103,7 @@ describe("analyzeItem", () => {
       title: "Dashboard idea",
       description: "",
       image: { data: "aGVsbG8=", mimeType: "image/png" },
-    });
+    }, { budget: noRetry });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(result).toEqual({
@@ -110,14 +116,14 @@ describe("analyzeItem", () => {
 
   it("sends the user's key, never one from the server environment", async () => {
     const fetchMock = mockFetch(generated('{"tags":["a"]}'));
-    await analyzeItem("user-key-123", { title: "t", description: "d" });
+    await analyzeItem("user-key-123", { title: "t", description: "d" }, { budget: noRetry });
     const init = fetchMock.mock.calls[0]![1] as RequestInit;
     expect((init.headers as Record<string, string>)["x-goog-api-key"]).toBe("user-key-123");
   });
 
   it("returns no caption when there is no image", async () => {
     mockFetch(generated('{"tags":["a"],"caption":"ignored"}'));
-    const result = await analyzeItem("key", { title: "t", description: "d" });
+    const result = await analyzeItem("key", { title: "t", description: "d" }, { budget: noRetry });
     expect(result.imageCaption).toBeNull();
   });
 });
@@ -125,17 +131,17 @@ describe("analyzeItem", () => {
 describe("error classification", () => {
   it("turns 429 into GeminiQuotaError", async () => {
     mockFetch(json({ error: {} }, 429));
-    await expect(embedText("key", "q", "RETRIEVAL_QUERY")).rejects.toBeInstanceOf(GeminiQuotaError);
+    await expect(embedText("key", "q", "RETRIEVAL_QUERY", { budget: noRetry })).rejects.toBeInstanceOf(GeminiQuotaError);
   });
 
   it("turns an invalid key into GeminiKeyError", async () => {
     mockFetch(json({ error: { details: [{ reason: "API_KEY_INVALID" }] } }, 400));
-    await expect(embedText("key", "q", "RETRIEVAL_QUERY")).rejects.toBeInstanceOf(GeminiKeyError);
+    await expect(embedText("key", "q", "RETRIEVAL_QUERY", { budget: noRetry })).rejects.toBeInstanceOf(GeminiKeyError);
   });
 
   it("rejects embeddings of the wrong size", async () => {
     mockFetch(json({ embedding: { values: [0.1, 0.2] } }));
-    await expect(embedText("key", "q", "RETRIEVAL_QUERY")).rejects.toThrow("unexpected shape");
+    await expect(embedText("key", "q", "RETRIEVAL_QUERY", { budget: noRetry })).rejects.toThrow("unexpected shape");
   });
 });
 
@@ -150,7 +156,7 @@ describe("validateGeminiApiKey", () => {
 describe("answerFromSources", () => {
   it("doesn't call Gemini when there is nothing to answer from", async () => {
     const fetchMock = mockFetch();
-    await expect(answerFromSources("key", "q", [])).resolves.toMatch(/Nothing/);
+    await expect(answerFromSources("key", "q", [], { budget: noRetry })).resolves.toMatch(/Nothing/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -164,3 +170,114 @@ describe("normalizeTags", () => {
     expect(normalizeTags("nope")).toEqual([]);
   });
 });
+
+describe("retrying when Gemini is overloaded", () => {
+  const vector = { embedding: { values: Array.from({ length: 768 }, () => 0.1) } };
+  const budget = { waitsMs: [1_000, 3_000], deadlineMs: 25_000 };
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("succeeds when a 503 is followed by a 200", async () => {
+    const fetchMock = mockFetch(json({ error: {} }, 503), json(vector));
+
+    const result = embedText("key", "q", "RETRIEVAL_QUERY", { budget });
+    await vi.runAllTimersAsync();
+
+    await expect(result).resolves.toHaveLength(768);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up with GeminiUnavailableError after the last retry", async () => {
+    const fetchMock = mockFetch(json({}, 503), json({}, 503), json({}, 503), json(vector));
+
+    const result = expect(embedText("key", "q", "RETRIEVAL_QUERY", { budget })).rejects.toBeInstanceOf(
+      GeminiUnavailableError,
+    );
+    await vi.runAllTimersAsync();
+
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([500, 504])("retries a %i the same way", async (status) => {
+    const fetchMock = mockFetch(json({}, status), json(vector));
+
+    const result = embedText("key", "q", "RETRIEVAL_QUERY", { budget });
+    await vi.runAllTimersAsync();
+
+    await expect(result).resolves.toHaveLength(768);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [429, GeminiQuotaError],
+    [401, GeminiKeyError],
+    [403, GeminiKeyError],
+  ])("never retries a %i", async (status, errorClass) => {
+    const fetchMock = mockFetch(json({}, status), json(vector));
+
+    const result = expect(embedText("key", "q", "RETRIEVAL_QUERY", { budget })).rejects.toBeInstanceOf(errorClass);
+    await vi.runAllTimersAsync();
+
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never retries a try that timed out", async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"));
+    fetchMock.mockResolvedValueOnce(json(vector));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = expect(embedText("key", "q", "RETRIEVAL_QUERY", { budget })).rejects.toThrow("timed out");
+    await vi.runAllTimersAsync();
+
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // A request that only ends when its signal aborts, like a Gemini that hangs.
+  const hangingFetch = () =>
+    vi.fn((_url: string, init: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+    });
+
+  it("aborts a call still running at its deadline", async () => {
+    const fetchMock = hangingFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    let settled = false;
+
+    const result = embedText("key", "q", "RETRIEVAL_QUERY", {
+      budget: { waitsMs: [1_000], deadlineMs: 3_000 },
+    }).finally(() => (settled = true));
+    const outcome = expect(result).rejects.toBeInstanceOf(GeminiUnavailableError);
+
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    await outcome;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't start a retry whose wait would pass the deadline", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json({}, 503));
+    vi.stubGlobal("fetch", fetchMock);
+    let settled = false;
+
+    // The 3 s wait before the second retry would end at 4 s, past the 3 s deadline.
+    const result = embedText("key", "q", "RETRIEVAL_QUERY", {
+      budget: { waitsMs: [1_000, 3_000], deadlineMs: 3_000 },
+    }).finally(() => (settled = true));
+    const outcome = expect(result).rejects.toBeInstanceOf(GeminiUnavailableError);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toBe(true);
+
+    await outcome;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+

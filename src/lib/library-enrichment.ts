@@ -1,6 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
-import { analyzeItem, embedText, toVectorLiteral } from "@/lib/gemini";
+import { RETRY_BUDGETS, analyzeItem, embedText, toVectorLiteral } from "@/lib/gemini";
 import { getUserGeminiKey } from "@/lib/gemini-key";
 
 type ImageInput = {
@@ -28,7 +28,11 @@ export async function enrichLibraryItem(
   let keywords: string[] | null = null;
 
   try {
-    const analysis = await analyzeItem(apiKey, { title, description, image });
+    const analysis = await analyzeItem(
+      apiKey,
+      { title, description, image },
+      { budget: RETRY_BUDGETS.itemAnalysis },
+    );
     tags = analysis.tags;
     // Questions are stored with the keywords: both are hidden search text.
     keywords = [...analysis.keywords, ...analysis.questions];
@@ -66,7 +70,7 @@ export async function enrichLibraryItem(
   if (content) {
     try {
       vectorLiteral = toVectorLiteral(
-        await embedText(apiKey, content, "RETRIEVAL_DOCUMENT", { title }),
+        await embedText(apiKey, content, "RETRIEVAL_DOCUMENT", { title, budget: RETRY_BUDGETS.itemEmbedding }),
       );
     } catch (error) {
       console.error(`Failed to embed library item ${id}:`, error);

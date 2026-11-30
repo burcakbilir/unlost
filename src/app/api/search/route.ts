@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
 import { getRequestUser } from "@/lib/auth";
-import { GeminiKeyError, GeminiQuotaError, embedText, toVectorLiteral } from "@/lib/gemini";
+import {
+  GeminiKeyError,
+  GeminiQuotaError,
+  GeminiUnavailableError,
+  RETRY_BUDGETS,
+  embedText,
+  toVectorLiteral,
+} from "@/lib/gemini";
 import { getUserGeminiKey } from "@/lib/gemini-key";
 import {
   keywordSearch,
@@ -59,7 +66,9 @@ export async function POST(request: Request) {
 
   if (apiKey) {
     try {
-      const vectorLiteral = toVectorLiteral(await embedText(apiKey, query, "RETRIEVAL_QUERY"));
+      const vectorLiteral = toVectorLiteral(
+        await embedText(apiKey, query, "RETRIEVAL_QUERY", { budget: RETRY_BUDGETS.searchQuery }),
+      );
       // The keyword half runs in Postgres and costs no Gemini quota. It also
       // covers items that have no vector (saved before a key was added, or
       // whose embedding failed), so they don't silently disappear.
@@ -74,6 +83,8 @@ export async function POST(request: Request) {
         notice = "Your Gemini key's free quota is used up for now, so this is a keyword search. It resets daily.";
       } else if (error instanceof GeminiKeyError) {
         notice = "Google rejected your Gemini API key, so this is a keyword search. Update it in Settings.";
+      } else if (error instanceof GeminiUnavailableError) {
+        notice = "Gemini isn't available right now, so this is a keyword search.";
       } else {
         console.error("Semantic search failed:", error);
         notice = "Smart search isn't available right now, so this is a keyword search.";
