@@ -13,6 +13,33 @@ const VALIDATE_TIMEOUT_MS = 8_000;
 // failures a user can fix: a bad key, and a key that has run out of quota.
 export class GeminiKeyError extends Error {}
 export class GeminiQuotaError extends Error {}
+// Gemini stayed overloaded (or too slow) for the caller's whole retry budget.
+// Nothing for the user to fix: trying again in a minute usually works.
+export class GeminiUnavailableError extends Error {}
+
+// How long one caller is willing to wait out a Gemini overload: the pause
+// before each retry, and the most time the whole call may take.
+export type RetryBudget = {
+  waitsMs: number[];
+  deadlineMs: number;
+};
+
+// Each caller's budget, sized from measured Gemini times so every try still
+// fits in the deadline at its slowest (see .scratch/gemini-overload-retry).
+// Search retries least: the user is waiting and keyword search is a fallback.
+// Enrichment's worst case (60 s + 30 s) stays well inside the 300 s limit for
+// after() work.
+export const RETRY_BUDGETS = {
+  searchQuery: { waitsMs: [1_000], deadlineMs: 3_000 },
+  answer: { waitsMs: [1_000, 3_000], deadlineMs: 25_000 },
+  itemAnalysis: { waitsMs: [2_000, 5_000, 15_000], deadlineMs: 60_000 },
+  itemEmbedding: { waitsMs: [2_000, 5_000, 15_000], deadlineMs: 30_000 },
+} satisfies Record<string, RetryBudget>;
+
+// Brief overloads (Gemini's "high demand" 503) usually clear within seconds.
+const RETRYABLE_STATUSES = new Set([500, 503, 504]);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function errorFor(status: number, method: string, body: string): Error {
   if (status === 429) {
@@ -30,22 +57,59 @@ async function callGemini<T>(
   method: "embedContent" | "generateContent",
   body: unknown,
   timeoutMs: number,
+  budget: RetryBudget,
 ): Promise<T> {
-  const response = await fetch(`${API_BASE}/models/${model}:${method}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const deadlineAt = Date.now() + budget.deadlineMs;
 
-  if (!response.ok) {
+  for (let attempt = 0; ; attempt++) {
+    // Each try gets its usual timeout, cut short when the caller's deadline
+    // comes first: Search would rather fall back to keywords at 3 s than
+    // wait out a hanging 10 s embedding.
+    const timeLeft = deadlineAt - Date.now();
+    const cutByDeadline = timeLeft < timeoutMs;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new DOMException(`Gemini ${method} timed out.`, "TimeoutError")),
+      Math.min(timeoutMs, timeLeft),
+    );
+
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/models/${model}:${method}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      if (response.ok) {
+        return (await response.json()) as T;
+      }
+    } catch (error) {
+      if (controller.signal.aborted && cutByDeadline) {
+        throw new GeminiUnavailableError(`Gemini ${method} ran past its deadline.`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (RETRYABLE_STATUSES.has(response.status)) {
+      const wait = budget.waitsMs[attempt];
+      // A retry that can't even start before the deadline would only make the
+      // caller wait longer for the same error.
+      if (wait === undefined || Date.now() + wait >= deadlineAt) {
+        throw new GeminiUnavailableError(`Gemini ${method} is unavailable (${response.status}).`);
+      }
+      await sleep(wait);
+      continue;
+    }
+
     throw errorFor(response.status, method, await response.text().catch(() => ""));
   }
-
-  return (await response.json()) as T;
 }
 
 // Listing models checks the key without spending any generation or embedding quota.
@@ -73,6 +137,7 @@ async function generateText(
   apiKey: string,
   parts: unknown[],
   generationConfig: Record<string, unknown>,
+  budget: RetryBudget,
 ): Promise<string> {
   const data = await callGemini<GenerateResponse>(
     apiKey,
@@ -80,6 +145,7 @@ async function generateText(
     "generateContent",
     { contents: [{ parts }], generationConfig },
     GENERATE_TIMEOUT_MS,
+    budget,
   );
 
   const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
@@ -97,8 +163,11 @@ export async function embedText(
   apiKey: string,
   text: string,
   taskType: EmbedTaskType,
-  // Documents only: Gemini embeds a document better when told its title.
-  options: { title?: string } = {},
+  options: {
+    // Documents only: Gemini embeds a document better when told its title.
+    title?: string;
+    budget: RetryBudget;
+  },
 ): Promise<number[]> {
   const data = await callGemini<{ embedding?: { values?: number[] } }>(
     apiKey,
@@ -111,6 +180,7 @@ export async function embedText(
       ...(taskType === "RETRIEVAL_DOCUMENT" && options.title ? { title: options.title } : {}),
     },
     EMBED_TIMEOUT_MS,
+    options.budget,
   );
 
   const values = data.embedding?.values;
@@ -172,6 +242,7 @@ export async function analyzeItem(
     description: string;
     image?: { data: string; mimeType: string } | null;
   },
+  options: { budget: RetryBudget },
 ): Promise<ItemAnalysis> {
   const hasImage = Boolean(input.image);
 
@@ -217,7 +288,7 @@ export async function analyzeItem(
       required: hasImage ? ["tags", "keywords", "questions", "caption"] : ["tags", "keywords", "questions"],
     },
     maxOutputTokens: 700,
-  });
+  }, options.budget);
 
   const parsed = JSON.parse(rawText) as {
     tags?: unknown;
@@ -256,6 +327,7 @@ export async function answerFromSources(
   apiKey: string,
   question: string,
   sources: AnswerSource[],
+  options: { budget: RetryBudget },
 ): Promise<string> {
   if (sources.length === 0) {
     return "Nothing in your library looks related to that yet.";
@@ -299,6 +371,7 @@ export async function answerFromSources(
     ],
     // Low temperature: this should restate the items, not get creative.
     { temperature: 0.2, maxOutputTokens: 500 },
+    options.budget,
   );
 
   return removeInvalidCitations(stripMarkdown(answer), sources.length);
